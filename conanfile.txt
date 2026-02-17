@@ -1,0 +1,7 @@
+[requires]
+ffmpeg/8.0.1
+ms-gsl/4.2.0
+
+[generators]
+CMakeDeps
+CMakeToolchain

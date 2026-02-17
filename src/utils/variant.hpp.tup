@@ -1,0 +1,139 @@
+#pragma once
+
+
+#include <cstddef>
+
+#include <algorithm>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+
+
+namespace utils {
+
+
+template <std::size_t N>
+struct fstring {
+  char str_[N]{};
+  consteval /*explicit*/ fstring(char const (&str)[N]) /*noexcept*/ { std::copy_n(str, N, str_); }
+
+  template <std::size_t M>
+  consteval auto operator<=>(fstring<M> const& rhs) const /*noexcept*/ {
+    return operator std::string_view() <=> rhs;
+  }
+
+  template <std::size_t M>
+  consteval auto operator==(this auto const& lhs, fstring<M> const& rhs) /*noexcept*/ -> bool {
+    return lhs <=> rhs == 0;
+  }
+
+  consteval /*explicit*/ operator std::string_view() const /*noexcept*/ { return std::string_view{str_, N - 1}; }
+};
+
+
+template <fstring Tag, typename... Ts>
+struct field {
+  static constexpr auto tag = Tag;
+  using types = std::tuple<Ts...>;
+};
+
+
+namespace detail {
+
+
+template <typename T>
+inline constexpr bool is_specialization_of_field = false;
+
+template <fstring Tag, typename... Ts>
+inline constexpr bool is_specialization_of_field<field<Tag, Ts...>> = true;
+
+
+inline constexpr auto npos = static_cast<std::size_t>(-1);
+
+
+template <fstring Tag, typename... Fields>
+consteval auto field_index_helper() /*noexcept*/ -> std::size_t {
+  static constexpr bool matches[] = {Fields::tag == Tag...};
+  for (std::size_t i = 0; i < sizeof...(Fields); ++i) {
+    if (matches[i]) {
+      return i;
+    }
+  }
+  return npos;
+}
+
+template <fstring Tag, typename... Fields>
+inline constexpr std::size_t field_index = field_index_helper<Tag, Fields...>();
+
+
+template <fstring Tag, typename... Fields>
+inline constexpr bool tag_in_fields = field_index<Tag, Fields...> != npos;
+
+
+template <std::size_t I, typename... Fields>
+struct field_types_helper {};
+
+template <typename Field, typename... Tail>
+struct field_types_helper<0, Field, Tail...> {
+  using type = Field::types;
+};
+
+template <std::size_t I, typename Field, typename... Tail>
+struct field_types_helper<I, Field, Tail...> : field_types_helper<I - 1, Tail...> {};
+
+// NOTE: `std::tuple_element` is not SFINAE friendly.
+template <std::size_t I, typename... Fields>
+using field_types = detail::field_types_helper<I, Fields...>::type;
+
+
+} // namespace detail
+
+
+template <typename T>
+concept eligible_field = detail::is_specialization_of_field<T>;
+
+
+template <fstring Tag>
+struct tag_t {};
+
+template <fstring Tag>
+inline constexpr tag_t<Tag> tag{};
+
+
+namespace literals {
+template <fstring Tag>
+consteval auto operator""_t() -> tag_t<Tag> {
+  return tag<Tag>;
+}
+} // namespace literals
+
+
+template <eligible_field... Fields>
+class variant {
+  static_assert(0 < sizeof...(Fields), "variant must consist of at least one alternative.");
+  // static_assert(__all<!is_array_v<_Types>...>::value, "variant can not have an array type as an alternative.");
+  // static_assert(__all<!is_reference_v<_Types>...>::value,
+  //   "variant can not have a reference type as an alternative.");
+  // static_assert(__all<!is_void_v<_Types>...>::value, "variant can not have a void type as an alternative.");
+
+public:
+  template <fstring Tag, std::size_t I = detail::field_index<Tag, Fields...>>
+    requires(I != detail::npos)
+  consteval /*explicit*/ variant(tag_t<Tag>) noexcept : index_(I) {}
+
+  template <fstring Tag, typename Arg, std::size_t I = detail::field_index<Tag, Fields...>,
+            typename T = detail::field_types<I, Fields...>>
+    requires(I != detail::npos) // FIXME: Might be redundant because `field_types` is already SFINAE friendly.
+            && std::is_constructible_v<T, Arg>
+  consteval /*explicit*/ variant(tag_t<Tag>, Arg&& arg) noexcept(std::is_nothrow_constructible_v<T, Arg>) : index_(I) {}
+
+private:
+  std::size_t index_;
+};
+
+
+inline constexpr variant<field<"empty">, field<"foo", int>, field<"bar", double>> var1{tag<"empty">};
+inline constexpr variant<field<"empty">, field<"foo", int>, field<"bar", double>> var2{tag<"foo">, 42};
+
+
+} // namespace utils
